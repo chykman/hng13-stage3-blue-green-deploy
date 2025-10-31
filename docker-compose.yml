@@ -1,0 +1,91 @@
+
+
+services:
+  app_blue:
+    image: ${BLUE_IMAGE}
+    container_name: app_blue
+    environment:
+      - PORT=${PORT}
+      - APP_POOL=blue
+      - RELEASE_ID=${RELEASE_ID_BLUE}
+    ports:
+      - "8081:${PORT}"
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:${PORT}/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 2
+      start_period: 10s
+    networks:
+      - app_network
+    restart: unless-stopped
+
+  app_green:
+    image: ${GREEN_IMAGE}
+    container_name: app_green
+    environment:
+      - PORT=${PORT}
+      - APP_POOL=green
+      - RELEASE_ID=${RELEASE_ID_GREEN}
+    ports:
+      - "8082:${PORT}"
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:${PORT}/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 2
+      start_period: 10s
+    networks:
+      - app_network
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    container_name: nginx_proxy
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/nginx.conf.template:/etc/nginx/nginx.conf.template:ro
+      - ./nginx/entrypoint.sh:/entrypoint.sh:ro
+      - nginx_logs:/var/log/nginx:rw
+    environment:
+      - ACTIVE_POOL=${ACTIVE_POOL}
+      - PORT=${PORT}
+    depends_on:
+      - app_blue
+      - app_green
+    networks:
+      - app_network
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
+
+  alert_watcher:
+    image: python:3.11-slim
+    container_name: alert_watcher
+    depends_on:
+      - nginx
+    volumes:
+      - ./watcher:/watcher:ro
+      - nginx_logs:/var/log/nginx:rw
+    environment:
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
+      - ERROR_RATE_THRESHOLD=${ERROR_RATE_THRESHOLD}
+      - WINDOW_SIZE=${WINDOW_SIZE}
+      - ALERT_COOLDOWN_SEC=${ALERT_COOLDOWN_SEC}
+      - MAINTENANCE_MODE=${MAINTENANCE_MODE}
+      - NGINX_ACCESS_LOG=/var/log/nginx/access.log
+      - LOG_FILE_PATH=/var/log/nginx/access.log
+      - ALERT_LOG_FILE_PATH=/var/log/nginx/alert.log
+    restart: unless-stopped
+    command: sh -c "pip install -r /watcher/requirements.txt && \
+      echo '[alert_watcher] waiting for /var/log/nginx/access.log' && \
+      while [ ! -f /var/log/nginx/access.log ]; do sleep 1; done && \
+      echo '[alert_watcher] log file found, starting watcher' && \
+      python -u /watcher/watcher.py"
+
+networks:
+  app_network:
+    driver: bridge
+
+volumes:
+  nginx_logs:
